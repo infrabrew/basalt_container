@@ -23,7 +23,7 @@ flowchart LR
 
 ---
 
-## What's Different: Stock Basalt vs. `/opt/basalt` vs. `/opt/basalt`
+## What's Different: Stock Basalt vs. `/opt/basalt` vs. `/opt/basalt` aka FORKED Basalt
 
 | Area | Stock Upstream `jesdga95/basalt` | Original `/opt/basalt` Deployment | `/opt/basalt` (This Stack) |
 |---|---|---|---|
