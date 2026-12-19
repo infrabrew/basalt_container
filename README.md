@@ -58,7 +58,7 @@ flowchart LR
 ├── entrypoint.py          # Auto-discovers /models/*.basalt -> /tmp/basalt_config.json (v2) & execs basalt serve
 ├── .env                   # Active build, discovery, GPU, KV, caching, sampling, and proxy settings
 ├── .dockerignore          # Excludes models/, .env, proxy/, .git, and build caches from root build
-├── basalt/                # Git checkout of feat/blackwell-sm120-fastpath (commit da7acd967 on 47f89aec1) NOTE:  From https://github.com/jesdga95/basalt
+├── basalt/                # From https://github.com/jesdga95/basalt NOTE: FORKED my own repo
 ├── models/                # Bind-mounted to /models inside basalt (drop .basalt packs here)
 └── proxy/                 # Hardened FastAPI + httpx context-optimization proxy sidecar (UID 10001)
     ├── Dockerfile
