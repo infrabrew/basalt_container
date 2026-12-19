@@ -1,5 +1,26 @@
+# =============================================================================
+# Basalt Inference Stack — Docker Compose Configuration
+# =============================================================================
+# Defines a two-service local inference stack:
+#   1. `basalt`       — GPU-accelerated Basalt model server (default port 8080).
+#   2. `basalt-proxy` — Hardened context-compaction / pruning HTTP proxy
+#                       fronting `basalt` (default port 8081).
+#
+# All `${VAR:-default}` values can be overridden via a `.env` file in this
+# directory or exported shell environment variables.
+#
+# Common commands:
+#   docker compose up -d --build   # Build local images and start services
+#   docker compose logs -f         # Follow combined container logs
+#   docker compose down            # Stop and remove containers
+# =============================================================================
+
 services:
+  # ---------------------------------------------------------------------------
+  # Service 1: Basalt GPU Inference Server
+  # ---------------------------------------------------------------------------
   basalt:
+    # Build the image locally from ./Dockerfile with optional CUDA/model overrides.
     build:
       context: .
       dockerfile: Dockerfile
@@ -9,13 +30,16 @@ services:
         BASALT_CUDA_ARCH: ${BASALT_CUDA_ARCH:-120}
         BASALT_SINGLE_GPU_FASTPATH: ${BASALT_SINGLE_GPU_FASTPATH:-1}
         BASALT_BLACKWELL_EP2: ${BASALT_BLACKWELL_EP2:-0}
+
+    # Tag the locally built image and prevent Compose from attempting a remote pull.
     image: basalt:latest
     pull_policy: never
     container_name: basalt
     hostname: basalt
     restart: unless-stopped
 
-    # Required for multi-GPU peer access and page-locked RAM for resident MoE experts
+    # Required for multi-GPU peer access (shared memory) and unlimited page-locked
+    # RAM (`memlock: -1`) for resident MoE experts, plus a 64 MiB thread stack limit.
     ipc: host
     ulimits:
       memlock: -1
@@ -26,47 +50,66 @@ services:
       - "0.0.0.0:${BASALT_PORT:-8080}:${BASALT_PORT:-8080}"
 
     volumes:
+      # Mount local ./models directory containing downloaded `.basalt` weights.
       - ./models:/models
       # Optional: mount a custom config directory if you want to use BASALT_CONFIG_FILE
       # - ./config:/config:ro
 
     environment:
       # --- GPU visibility ---
+      # Comma-separated GPU indices exposed inside the container (e.g., "0" or "0,1").
       NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-0}
+      # Expose CUDA compute and nvidia-smi utility libraries from the host driver.
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
 
       # --- Model & Dynamic Discovery ---
+      # Automatically scan /models for top-level `.basalt` files at startup.
       BASALT_AUTO_DISCOVER: ${BASALT_AUTO_DISCOVER:-true}
+      # Primary model filename inside /models (loaded first when auto-discovering).
       BASALT_MODEL: ${BASALT_MODEL:-Qwen4-35B-A3B-NVFP4.basalt}
+      # Optional path to a custom JSON config inside the container (bypasses auto-generation).
       BASALT_CONFIG_FILE: ${BASALT_CONFIG_FILE:-}
+      # If true, defer loading model weights until the first inference request arrives.
       BASALT_LAZY: ${BASALT_LAZY:-false}
+      # Optional memory cap (MiB) for caching multiple loaded models.
       BASALT_MODEL_CACHE_MIB: ${BASALT_MODEL_CACHE_MIB:-}
 
       # --- Hardware / Topology Tuning ---
+      # Target GPU device index/spec passed to the Basalt engine.
       BASALT_GPU: ${BASALT_GPU:-0}
       BASALT_GPU_MODE: ${BASALT_GPU_MODE:-}            # e.g., peer (for 2x Blackwell EP=2)
       BASALT_PLE_IO: ${BASALT_PLE_IO:-}                # ram | direct (kept in top-level engine)
+      # Keep MoE experts pinned/resident in memory to reduce swap overhead.
       BASALT_RESIDENT_EXPERTS: ${BASALT_RESIDENT_EXPERTS:-true}
+      # Safety headroom (MiB) left free in GPU VRAM and host RAM.
       BASALT_VRAM_RESERVE_MIB: ${BASALT_VRAM_RESERVE_MIB:-512}
       BASALT_RAM_RESERVE_MIB: ${BASALT_RAM_RESERVE_MIB:-}
+      # Optional GiB budget limiting resident expert memory usage.
       BASALT_RESIDENT_BUDGET_GIB: ${BASALT_RESIDENT_BUDGET_GIB:-}
       BASALT_POOL_WORKERS: ${BASALT_POOL_WORKERS:-}    # leave blank for auto
       BASALT_POOL_AFFINITY: ${BASALT_POOL_AFFINITY:-}  # leave blank for auto
 
       # --- Inference / Context Tuning ---
       BASALT_KV: ${BASALT_KV:-fp8}                     # fp8 | int8 | nvfp4 | fp16
+      # Maximum token context window allocated per model.
       BASALT_MAX_CONTEXT: ${BASALT_MAX_CONTEXT:-131072}
       BASALT_VISION: ${BASALT_VISION:-dynamic}         # e.g., dynamic or GPU index
+      # Optional float threshold for relaxed/speculative drafting.
       BASALT_RELAXED_DRAFTING: ${BASALT_RELAXED_DRAFTING:-}
 
       # --- Server & Auth ---
       BASALT_HOST: ${BASALT_HOST:-0.0.0.0}
       BASALT_PORT: ${BASALT_PORT:-8080}
+      # Concurrency limits (BASALT_SLOTS acts as a fallback alias for BASALT_MAX_RUNNING).
       BASALT_MAX_RUNNING: ${BASALT_MAX_RUNNING:-}
       BASALT_SLOTS: ${BASALT_SLOTS:-}
+      # Optional API bearer key required by `basalt serve` (shared with basalt-proxy).
       BASALT_API_KEY: ${BASALT_API_KEY:-}
+      # Extra CLI flags forwarded verbatim to `basalt serve`.
       BASALT_EXTRA_ARGS: ${BASALT_EXTRA_ARGS:-}
 
+    # Request NVIDIA GPU passthrough via Docker's NVIDIA Container Toolkit.
+    # Specific GPU indices are further scoped by NVIDIA_VISIBLE_DEVICES above.
     deploy:
       resources:
         reservations:
@@ -75,7 +118,11 @@ services:
               count: all
               capabilities: [gpu]
 
+  # ---------------------------------------------------------------------------
+  # Service 2: Hardened Context-Management HTTP Proxy
+  # ---------------------------------------------------------------------------
   basalt-proxy:
+    # Build the proxy image locally from ./proxy/Dockerfile (never pull remotely).
     build:
       context: ./proxy
       dockerfile: Dockerfile
@@ -83,8 +130,13 @@ services:
     pull_policy: never
     container_name: basalt-proxy
     restart: unless-stopped
+    # Ensure the `basalt` container is created/started before the proxy.
     depends_on:
       - basalt
+
+    # Defense-in-depth container hardening:
+    # - Immutable root filesystem with a small, non-executable in-memory /tmp.
+    # - Drop all Linux capabilities and block privilege escalation.
     read_only: true
     cap_drop:
       - ALL
@@ -92,25 +144,47 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
+
+    # Resource ceilings to isolate proxy memory, process count, and CPU usage.
     mem_limit: 1g
     pids_limit: 128
     cpus: "2.0"
+
     ports:
       # Bind on 0.0.0.0 by default (narrow to 127.0.0.1 in .env for local-only access)
       - "${PROXY_BIND_ADDR:-0.0.0.0}:${PROXY_PORT:-8081}:${PROXY_PORT:-8081}"
+
     environment:
+      # --- Upstream Basalt Connection ---
+      # Internal Docker network URL and Host header forwarded to `basalt`.
       BASALT_UPSTREAM_URL: http://basalt:${BASALT_PORT:-8080}
       BASALT_UPSTREAM_HOST_HEADER: localhost:${BASALT_PORT:-8080}
       BASALT_API_KEY: ${BASALT_API_KEY:-}
+
+      # --- Context Window & Token Counting ---
+      # Fallback max context tokens (aligned with BASALT_MAX_CONTEXT).
       MAX_CONTEXT_TOKENS: ${BASALT_MAX_CONTEXT:-131072}
+      # Optional local tokenizer path for exact token counting.
       TOKENIZER_PATH: ${PROXY_TOKENIZER_PATH:-}
+      # Automatically query upstream model metadata to detect true context size.
       AUTO_DETECT_CONTEXT: ${PROXY_AUTO_DETECT_CONTEXT:-true}
+
+      # --- Context Compaction & Pruning Policy ---
+      # Minimum number of most recent conversation turns always preserved verbatim.
       KEEP_RECENT_TURNS: ${PROXY_KEEP_RECENT_TURNS:-4}
+      # Fraction of context window that triggers soft (background/gentle) compaction.
       SOFT_TRIGGER_RATIO: ${PROXY_SOFT_TRIGGER_RATIO:-0.75}
+      # Fraction of context window that forces immediate hard compaction/pruning.
       HARD_TRIGGER_RATIO: ${PROXY_HARD_TRIGGER_RATIO:-0.90}
+      # Target context utilization ratio to aim for after compaction completes.
       TARGET_RATIO: ${PROXY_TARGET_RATIO:-0.50}
+      # Compaction strategy (e.g., hybrid, summarize, truncate).
       COMPACTION_MODE: ${PROXY_COMPACTION_MODE:-hybrid}
+      # Enable pruning of older/low-value tool outputs or messages before summarizing.
       ENABLE_PRUNING: ${PROXY_ENABLE_PRUNING:-true}
+
+      # --- Proxy Server Runtime ---
+      # Upstream request timeout in seconds (high default for long generation turns).
       REQUEST_TIMEOUT: ${PROXY_REQUEST_TIMEOUT:-300}
       PROXY_HOST: ${PROXY_HOST:-0.0.0.0}
       PROXY_PORT: ${PROXY_PORT:-8081}
