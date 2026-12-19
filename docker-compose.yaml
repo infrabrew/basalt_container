@@ -1,0 +1,117 @@
+services:
+  basalt:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CUDA_VERSION: ${CUDA_VERSION:-13.0.2}
+        BASALT_MODELS: ${BASALT_MODELS:-qwen4exp}
+        BASALT_CUDA_ARCH: ${BASALT_CUDA_ARCH:-120}
+        BASALT_SINGLE_GPU_FASTPATH: ${BASALT_SINGLE_GPU_FASTPATH:-1}
+        BASALT_BLACKWELL_EP2: ${BASALT_BLACKWELL_EP2:-0}
+    image: basalt:latest
+    pull_policy: never
+    container_name: basalt
+    hostname: basalt
+    restart: unless-stopped
+
+    # Required for multi-GPU peer access and page-locked RAM for resident MoE experts
+    ipc: host
+    ulimits:
+      memlock: -1
+      stack: 67108864
+
+    ports:
+      # Bind on 0.0.0.0 (container port and host port must match server.port)
+      - "0.0.0.0:${BASALT_PORT:-8080}:${BASALT_PORT:-8080}"
+
+    volumes:
+      - ./models:/models
+      # Optional: mount a custom config directory if you want to use BASALT_CONFIG_FILE
+      # - ./config:/config:ro
+
+    environment:
+      # --- GPU visibility ---
+      NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-0}
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+
+      # --- Model & Dynamic Discovery ---
+      BASALT_AUTO_DISCOVER: ${BASALT_AUTO_DISCOVER:-true}
+      BASALT_MODEL: ${BASALT_MODEL:-Qwen4-35B-A3B-NVFP4.basalt}
+      BASALT_CONFIG_FILE: ${BASALT_CONFIG_FILE:-}
+      BASALT_LAZY: ${BASALT_LAZY:-false}
+      BASALT_MODEL_CACHE_MIB: ${BASALT_MODEL_CACHE_MIB:-}
+
+      # --- Hardware / Topology Tuning ---
+      BASALT_GPU: ${BASALT_GPU:-0}
+      BASALT_GPU_MODE: ${BASALT_GPU_MODE:-}            # e.g., peer (for 2x Blackwell EP=2)
+      BASALT_PLE_IO: ${BASALT_PLE_IO:-}                # ram | direct (kept in top-level engine)
+      BASALT_RESIDENT_EXPERTS: ${BASALT_RESIDENT_EXPERTS:-true}
+      BASALT_VRAM_RESERVE_MIB: ${BASALT_VRAM_RESERVE_MIB:-512}
+      BASALT_RAM_RESERVE_MIB: ${BASALT_RAM_RESERVE_MIB:-}
+      BASALT_RESIDENT_BUDGET_GIB: ${BASALT_RESIDENT_BUDGET_GIB:-}
+      BASALT_POOL_WORKERS: ${BASALT_POOL_WORKERS:-}    # leave blank for auto
+      BASALT_POOL_AFFINITY: ${BASALT_POOL_AFFINITY:-}  # leave blank for auto
+
+      # --- Inference / Context Tuning ---
+      BASALT_KV: ${BASALT_KV:-fp8}                     # fp8 | int8 | nvfp4 | fp16
+      BASALT_MAX_CONTEXT: ${BASALT_MAX_CONTEXT:-131072}
+      BASALT_VISION: ${BASALT_VISION:-dynamic}         # e.g., dynamic or GPU index
+      BASALT_RELAXED_DRAFTING: ${BASALT_RELAXED_DRAFTING:-}
+
+      # --- Server & Auth ---
+      BASALT_HOST: ${BASALT_HOST:-0.0.0.0}
+      BASALT_PORT: ${BASALT_PORT:-8080}
+      BASALT_MAX_RUNNING: ${BASALT_MAX_RUNNING:-}
+      BASALT_SLOTS: ${BASALT_SLOTS:-}
+      BASALT_API_KEY: ${BASALT_API_KEY:-}
+      BASALT_EXTRA_ARGS: ${BASALT_EXTRA_ARGS:-}
+
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  basalt-proxy:
+    build:
+      context: ./proxy
+      dockerfile: Dockerfile
+    image: basalt-proxy:latest
+    pull_policy: never
+    container_name: basalt-proxy
+    restart: unless-stopped
+    depends_on:
+      - basalt
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    mem_limit: 1g
+    pids_limit: 128
+    cpus: "2.0"
+    ports:
+      # Bind on 0.0.0.0 by default (narrow to 127.0.0.1 in .env for local-only access)
+      - "${PROXY_BIND_ADDR:-0.0.0.0}:${PROXY_PORT:-8081}:${PROXY_PORT:-8081}"
+    environment:
+      BASALT_UPSTREAM_URL: http://basalt:${BASALT_PORT:-8080}
+      BASALT_UPSTREAM_HOST_HEADER: localhost:${BASALT_PORT:-8080}
+      BASALT_API_KEY: ${BASALT_API_KEY:-}
+      MAX_CONTEXT_TOKENS: ${BASALT_MAX_CONTEXT:-131072}
+      TOKENIZER_PATH: ${PROXY_TOKENIZER_PATH:-}
+      AUTO_DETECT_CONTEXT: ${PROXY_AUTO_DETECT_CONTEXT:-true}
+      KEEP_RECENT_TURNS: ${PROXY_KEEP_RECENT_TURNS:-4}
+      SOFT_TRIGGER_RATIO: ${PROXY_SOFT_TRIGGER_RATIO:-0.75}
+      HARD_TRIGGER_RATIO: ${PROXY_HARD_TRIGGER_RATIO:-0.90}
+      TARGET_RATIO: ${PROXY_TARGET_RATIO:-0.50}
+      COMPACTION_MODE: ${PROXY_COMPACTION_MODE:-hybrid}
+      ENABLE_PRUNING: ${PROXY_ENABLE_PRUNING:-true}
+      REQUEST_TIMEOUT: ${PROXY_REQUEST_TIMEOUT:-300}
+      PROXY_HOST: ${PROXY_HOST:-0.0.0.0}
+      PROXY_PORT: ${PROXY_PORT:-8081}
+      LOG_LEVEL: ${PROXY_LOG_LEVEL:-INFO}

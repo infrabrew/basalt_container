@@ -1,0 +1,35 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+
+# Local archives & backup files (matches your existing `archve/` folder too)
+archve/
+archive/
+*.bak
+*.bak.*
+
+# Large model weights, GGUFs, partial downloads & staging inside models/
+models/*.basalt
+models/*.gguf
+models/*.safetensors
+models/*.part
+models/staging/
+cache/
+
+# Environment files & local secrets (keep an .env.example if you want a template tracked)
+.env
+.env.*
+.env_*
+!.env.example
+
+# Build artifacts & nested repo build caches
+build/
+build*/
+basalt/build*/
+basalt/.dev-docker/
+
+# OS metadata
+.DS_Store
+._*

@@ -1,0 +1,7 @@
+models/
+.env
+basalt-fork/.git
+basalt-fork/build*
+basalt-fork/.dev-docker
+basalt-fork/.venv
+proxy/
